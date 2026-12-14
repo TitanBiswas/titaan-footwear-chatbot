@@ -89,7 +89,7 @@ export const Footer: React.FC = () => {
       </div>
 
       {/* 2. Newsletter Signup Bar */}
-      <div className="border-b border-neutral-800 py-10 bg-gradient-to-r from-neutral-950 via-neutral-900 to-red-950/40">
+      <div id="newsletter" className="border-b border-neutral-800 py-10 scroll-mt-32 bg-gradient-to-r from-neutral-950 via-neutral-900 to-red-950/40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col lg:flex-row items-center justify-between gap-6">
           <div className="space-y-1 text-center lg:text-left">
             <div className="inline-flex items-center gap-1.5 text-xs text-amber-400 font-bold uppercase tracking-wider">

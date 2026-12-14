@@ -40,6 +40,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onClick={() => setActiveProductDetail(product)}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-titaan-product', product.id);
+        e.dataTransfer.effectAllowed = 'copy';
+        window.dispatchEvent(new CustomEvent('titaan:product-drag'));
+      }}
       className="group bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-xs hover:shadow-xl transition-all duration-300 flex flex-col justify-between cursor-pointer relative"
     >
       {/* Image Container with Badges */}

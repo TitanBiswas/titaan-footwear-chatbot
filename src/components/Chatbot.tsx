@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useShop } from '../context/ShopContext';
+import { ImagePlus, Mic } from 'lucide-react';
+import { smallTalk, speechLang } from '../lib/concierge/smalltalk';
+import { fileToDataUrl, identifyProduct } from '../lib/concierge/vision';
+import { matchPage, pageLink } from '../lib/concierge/pages';
+import { useSiteNavigation } from '../lib/concierge/useSiteNavigation';
+import { parseOrdinal, parseScroll, wantsToBuy } from '../lib/concierge/commands';
+import { listenOnce, recordOnce, voiceInputSupported, speak, stopSpeaking, type VoiceLang } from '../lib/concierge/voice';
 import { Product, CartItem } from '../types';
 import {
   MessageSquare,
@@ -44,6 +51,7 @@ interface ChatMessage {
   selectedProduct?: Product | null;
   pincode?: string;
   showSupportCard?: boolean;
+  image?: string;
 }
 
 interface VideoStory {
@@ -148,6 +156,104 @@ export const Chatbot: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
+  const openPage = useSiteNavigation();
+  const [listening, setListening] = useState(false);
+  const [lang, setLang] = useState<VoiceLang>('en-IN');
+  const stopListenRef = useRef<(() => void) | null>(null);
+  const queryRef = useRef<(q: string) => void>(() => {});
+  useEffect(() => () => stopListenRef.current?.(), []);
+
+  // Voice conversation: once the mic is tapped, the assistant speaks each reply and then listens again.
+  const voiceModeRef = useRef(false);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const speechTurnRef = useRef(0);
+  const soundRef = useRef(soundEnabled);
+  soundRef.current = soundEnabled;
+  const listenRef = useRef<() => void>(() => {});
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const endVoice = () => {
+    voiceModeRef.current = false;
+    setVoiceMode(false);
+    speechTurnRef.current++;
+    stopListenRef.current?.();
+    stopSpeaking();
+  };
+  useEffect(() => { if (!isOpen) endVoice(); }, [isOpen]);
+  useEffect(() => { if (!soundEnabled) stopSpeaking(); }, [soundEnabled]);
+
+  const sayAloud = (text: string) => {
+    if (!voiceModeRef.current) return;
+    const turn = ++speechTurnRef.current;
+    stopListenRef.current?.();
+    const listenAgain = () => setTimeout(() => { if (turn === speechTurnRef.current && voiceModeRef.current) listenRef.current(); }, 300);
+    if (soundRef.current) speak(text.replace(/\*\*/g, ''), speechLang(text), listenAgain);
+    else listenAgain();
+  };
+
+  const startListening = () => {
+    setListening(true);
+    const handlers = {
+      onFinal: (t: string) => { setInputVal(''); addUserMessage(t); setTimeout(() => queryRef.current(t), 300); },
+      onError: (m: string) => { endVoice(); addBotMessage({ text: m }); },
+      onEnd: () => setListening(false),
+    };
+    stopListenRef.current = voiceInputSupported()
+      ? listenOnce(lang, { ...handlers, onInterim: setInputVal })
+      : recordOnce(lang, handlers);
+  };
+  listenRef.current = startListening;
+
+  const toggleMic = () => {
+    if (voiceModeRef.current) { endVoice(); return; }
+    voiceModeRef.current = true;
+    setVoiceMode(true);
+    stopSpeaking();
+    startListening();
+  };
+
+  const handleImage = async (file: File) => {
+    try {
+      const image = await fileToDataUrl(file);
+      setMessages((prev) => [...prev, { id: `user-img-${Date.now()}`, sender: 'user', text: 'Which shoe is this?', image, timestamp: getTimeString() }]);
+      const result = await identifyProduct(image, products);
+      const found = result.productIds.map((id) => products.find((p) => p.id === id)).filter(Boolean) as Product[];
+      if (!found.length) {
+        addBotMessage({ text: `I could not match that photo to anything we sell. ${result.description}` });
+        return;
+      }
+      addBotMessage({
+        text: `${result.description} The closest match is ${found[0].title}, ₹${found[0].price.toLocaleString('en-IN')}.`,
+        showProductCarousel: true,
+        products: found.slice(0, 3),
+      });
+    } catch {
+      addBotMessage({ text: 'I could not read that image. Please try another one.' });
+    }
+  };
+
+  // Anything the fixed rules do not cover goes to the AI, which only talks about this store.
+  const askAssistant = async (message: string): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          history: messages.slice(-8).map((m) => ({ role: m.sender, text: m.text })),
+          catalog: products.map((p) => ({ id: p.id, title: p.title, category: p.category, gender: p.gender, price: p.price, sizes: p.sizes })),
+        }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      const found = (data.productIds as string[]).map((id) => products.find((p) => p.id === id)).filter(Boolean) as Product[];
+      addBotMessage({ text: data.reply, showProductCarousel: found.length > 0, products: found });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // Proactive greeting bubble after 4 seconds
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -165,14 +271,14 @@ export const Chatbot: React.FC = () => {
         {
           id: 'msg-welcome-1',
           sender: 'bot',
-          text: '👋 Hey there! Welcome to Titaan Footwear — handcrafted, premium luxury shoes designed for timeless elegance and all-day comfort.',
+          text: "👋 Hello! I'm Titaan AI Assistant. How are you doing?",
           timestamp: getTimeString(),
           step: 'step-welcome'
         },
         {
           id: 'msg-welcome-2',
           sender: 'bot',
-          text: "I'm your personal Titaan Stylist & Concierge. Let me help you find your ideal pair, show you how our shoes are crafted, or assist with your order. How would you like to start?",
+          text: "How can I assist you? I can find shoes, open any section, recognise a photo, or help with your order. Tap the mic to talk with me.",
           timestamp: getTimeString(),
           step: 'step-welcome',
           quickReplies: [
@@ -227,7 +333,8 @@ export const Chatbot: React.FC = () => {
   };
 
   const addBotMessage = (msg: Omit<ChatMessage, 'id' | 'sender' | 'timestamp'>) => {
-    playSound();
+    if (voiceModeRef.current) sayAloud(msg.text);
+    else playSound();
     const newMsg: ChatMessage = {
       ...msg,
       id: `bot-msg-${Date.now()}-${Math.random()}`,
@@ -660,8 +767,51 @@ export const Chatbot: React.FC = () => {
     }, 450);
   };
 
-  const handleNaturalQuery = (query: string) => {
+  // Moving around the site by keyword. Returns true when the sentence was a navigation command.
+  const handleSiteCommand = (query: string): boolean => {
+    const scroll = parseScroll(query);
+    if (scroll) {
+      window.scrollBy({ top: (scroll === 'down' ? 1 : -1) * window.innerHeight * 0.7, behavior: 'smooth' });
+      addBotMessage({ text: scroll === 'down' ? 'Scrolling down.' : 'Scrolling up.' });
+      return true;
+    }
+    if (/\blinks?\b|लिंक/i.test(query)) {
+      window.location.hash = '#/links';
+      addBotMessage({ text: 'I have opened the page with every section link and its keywords.' });
+      return true;
+    }
+    const page = matchPage(query);
+    if (page) {
+      if (page.overlay === 'checkout' && cart.length === 0) {
+        addBotMessage({ text: 'Your bag is empty. Add a pair first, then I can open checkout.' });
+        return true;
+      }
+      window.history.pushState(null, '', pageLink(page));
+      openPage(page);
+      addBotMessage({ text: `Opening ${page.label}.` });
+      return true;
+    }
+    // "the second one" / "ye wala lena hai": open that product so the size can be chosen.
+    const shown = [...messages].reverse().find((m) => m.products?.length)?.products;
+    const ordinal = parseOrdinal(query);
+    if (shown && (ordinal !== undefined || wantsToBuy(query))) {
+      const picked = shown[ordinal ?? 0];
+      if (picked) {
+        setActiveProductDetail(picked);
+        addBotMessage({ text: `Here is ${picked.title}. Choose your size, then tap Add to Bag.` });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const handleNaturalQuery = async (query: string) => {
     const q = query.toLowerCase();
+    const chat = smallTalk(query);
+    if (chat) { addBotMessage({ text: chat }); return; }
+    if (handleSiteCommand(query)) return;
+    // Hindi and Bengali sentences are answered by the AI, in the same language.
+    if (/[\u0900-\u09FF]/.test(query) && (await askAssistant(query))) return;
 
     // Check if user typed a pincode directly
     if (/^\d{6}$/.test(q)) {
@@ -760,6 +910,8 @@ export const Chatbot: React.FC = () => {
       return;
     }
 
+    if (await askAssistant(query)) return;
+
     // Fallback handling with progressive escalation
     const nextFallbackCount = sessionData.fallbackCount + 1;
     setSessionData((prev) => ({ ...prev, fallbackCount: nextFallbackCount }));
@@ -787,6 +939,8 @@ export const Chatbot: React.FC = () => {
       });
     }
   };
+
+  queryRef.current = handleNaturalQuery;
 
   const handleProductSelect = (product: Product) => {
     setActiveProductDetail(product);
@@ -878,12 +1032,19 @@ export const Chatbot: React.FC = () => {
       {isOpen && (
         <div
           id="titaan-chatbot-window"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const file = Array.from<File>(e.dataTransfer.files).find((f) => f.type.startsWith('image/'));
+            if (file) void handleImage(file);
+          }}
           className={`fixed z-50 transition-all duration-300 shadow-2xl flex flex-col bg-white overflow-hidden border border-neutral-300 ${
             isMinimized
               ? 'bottom-6 right-6 w-80 h-14 rounded-2xl'
               : 'bottom-0 sm:bottom-6 right-0 sm:right-6 w-full sm:w-[420px] h-[100dvh] sm:h-[640px] sm:max-h-[85vh] sm:rounded-3xl'
           }`}
         >
+          <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleImage(f); e.target.value = ''; }} />
           {/* Header Bar */}
           <div className="bg-neutral-950 text-white px-4 py-3.5 flex items-center justify-between border-b border-neutral-800 select-none shrink-0">
             <div className="flex items-center gap-3">
@@ -896,7 +1057,7 @@ export const Chatbot: React.FC = () => {
               <div>
                 <div className="flex items-center gap-1.5">
                   <h3 className="font-extrabold text-sm text-neutral-100 tracking-tight">
-                    Titaan Concierge
+                    Titaan AI Assistant
                   </h3>
                   <span className="text-[9px] bg-neutral-800 text-amber-400 border border-neutral-700 px-1.5 py-0.2 rounded font-bold">
                     Official
@@ -904,7 +1065,7 @@ export const Chatbot: React.FC = () => {
                 </div>
                 <p className="text-[11px] text-neutral-400 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                  Online • Luxury Footwear Assistant
+                  {voiceMode ? (listening ? 'Listening…' : 'Voice conversation on') : 'Online • Luxury Footwear Assistant'}
                 </p>
               </div>
             </div>
@@ -991,7 +1152,7 @@ export const Chatbot: React.FC = () => {
                 >
                   {/* Sender & Timestamp */}
                   <div className="flex items-center gap-1 text-[10px] text-neutral-400 mb-1 px-1">
-                    <span>{msg.sender === 'bot' ? 'Titaan Concierge' : 'You'}</span>
+                    <span>{msg.sender === 'bot' ? 'Titaan AI Assistant' : 'You'}</span>
                     <span>•</span>
                     <span>{msg.timestamp}</span>
                   </div>
@@ -1004,6 +1165,7 @@ export const Chatbot: React.FC = () => {
                         : 'bg-white text-neutral-800 rounded-tl-none border border-neutral-200/80 shadow-sm'
                     }`}
                   >
+                    {msg.image && <img src={msg.image} alt="Your upload" className="w-36 h-36 object-cover rounded-xl mb-2" />}
                     <p className="whitespace-pre-line">{msg.text}</p>
 
                     {/* Step 3: Curated Products Carousel */}
@@ -1228,13 +1390,38 @@ export const Chatbot: React.FC = () => {
           {!isMinimized && (
             <div className="p-3 bg-white border-t border-neutral-200 shrink-0">
               <form onSubmit={handleSendMessage} className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  aria-label="Add a photo"
+                  title="Add a photo"
+                  className="w-9 h-9 rounded-full text-neutral-600 border border-neutral-300 hover:bg-neutral-100 flex items-center justify-center shrink-0"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                </button>
                 <input
                   type="text"
                   value={inputVal}
                   onChange={(e) => setInputVal(e.target.value)}
-                  placeholder="Ask a question or type pincode..."
-                  className="flex-1 text-xs bg-neutral-100 border border-neutral-300 rounded-full px-4 py-2.5 focus:outline-none focus:border-red-600 focus:bg-white transition-colors"
+                  placeholder={listening ? 'Listening…' : 'Ask a question or type pincode...'}
+                  className="flex-1 min-w-0 text-xs bg-neutral-100 border border-neutral-300 rounded-full px-4 py-2.5 focus:outline-none focus:border-red-600 focus:bg-white transition-colors"
                 />
+                <button
+                  type="button"
+                  onClick={() => setLang((l) => (l === 'en-IN' ? 'hi-IN' : l === 'hi-IN' ? 'bn-IN' : 'en-IN'))}
+                  title="Voice language"
+                  className="text-[10px] font-bold text-neutral-600 border border-neutral-300 rounded-full h-9 px-2 shrink-0"
+                >
+                  {lang === 'en-IN' ? 'EN' : lang === 'hi-IN' ? 'हिं' : 'বাং'}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleMic}
+                  aria-label={voiceMode ? 'End voice conversation' : 'Start voice conversation'}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${voiceMode ? 'bg-red-600 text-white border-red-600 animate-pulse' : 'text-neutral-600 border-neutral-300 hover:bg-neutral-100'}`}
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
                 <button
                   type="submit"
                   disabled={!inputVal.trim()}

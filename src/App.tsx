@@ -17,6 +17,7 @@ import { TrackOrderModal } from './components/TrackOrderModal';
 import { SizeGuideModal } from './components/SizeGuideModal';
 import { AuthModal } from './components/AuthModal';
 import { Chatbot } from './components/Chatbot';
+import { SiteLinks } from './components/SiteLinks';
 import { ToastContainer } from './components/ToastContainer';
 import { Footer } from './components/Footer';
 
@@ -43,6 +44,7 @@ export default function App() {
         <SizeGuideModal />
         <AuthModal />
         <Chatbot />
+        <SiteLinks />
         <ToastContainer />
 
         {/* Global Footer */}
